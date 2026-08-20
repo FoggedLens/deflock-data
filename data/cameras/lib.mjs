@@ -160,27 +160,30 @@ function resolveSimple(token) {
   if (upper in SPELLED_CARDINALS) return SPELLED_CARDINALS[upper];
   if (upper in BOUND_DIRECTIONS) return BOUND_DIRECTIONS[upper];
   const num = Number(upper); // Number() rejects "338-23" unlike parseFloat
-  return isNaN(num) ? null : num;
+  return Number.isFinite(num) ? num : null;
 }
 
-/** Compute the midpoint bearing of a clockwise sector from startDeg to endDeg (raw values, not pre-normalized). */
-function rangeMidpoint(startDeg, endDeg) {
+/** Compute the clockwise width of a sector (raw values, not pre-normalized). */
+function rangeSpan(startDeg, endDeg) {
   const rawArc = endDeg - startDeg;
   const arc = ((rawArc % 360) + 360) % 360;
   // Full circle: raw values differ but normalized arc is 0 (e.g. 0->360)
-  if (arc === 0 && rawArc !== 0) return normalizeDegrees(startDeg + 180);
-  if (arc === 0) return normalizeDegrees(startDeg);
-  return normalizeDegrees(startDeg + arc / 2);
+  return arc === 0 && rawArc !== 0 ? 360 : arc;
 }
 
-/** Parse a single direction token which may be a cardinal, numeric, bound, spelled-out, or range (e.g. "338-23"). */
-function parseSingleToken(token) {
+/** Compute a sector's midpoint bearing from its raw start and clockwise span. */
+function rangeMidpoint(startDeg, span) {
+  return normalizeDegrees(startDeg + span / 2);
+}
+
+/** Parse one token while retaining module-private metadata used during publication. */
+function parseSingleTokenDetailed(token) {
   const trimmed = token.trim();
   if (!trimmed) return null;
 
   // Try simple resolve first (cardinal, spelled-out, bound, numeric)
   const simple = resolveSimple(trimmed);
-  if (simple !== null) return normalizeDegrees(simple);
+  if (simple !== null) return { direction: normalizeDegrees(simple) };
 
   // Range notation: "338-23", "WSW-ESE" — find dash that isn't a leading negative
   const dashIdx = trimmed.indexOf('-', 1);
@@ -188,23 +191,34 @@ function parseSingleToken(token) {
     const left = resolveSimple(trimmed.slice(0, dashIdx));
     const right = resolveSimple(trimmed.slice(dashIdx + 1));
     if (left !== null && right !== null) {
-      return rangeMidpoint(left, right);
+      const span = rangeSpan(left, right);
+      const direction = rangeMidpoint(left, span);
+      if (!Number.isFinite(span) || !Number.isFinite(direction)) return null;
+      return {
+        direction,
+        span,
+      };
     }
   }
 
   return null;
 }
 
-/** Parse a direction tag into all resolved bearings (handles semicolons and commas). */
-export function parseDirections(value) {
+/** Parse a direction tag into detailed token results for internal publication logic. */
+function parseDirectionsDetailed(value) {
   if (!value) return [];
   const tokens = value.split(/[;,]/).map((t) => t.trim()).filter(Boolean);
   const results = [];
   for (const token of tokens) {
-    const deg = parseSingleToken(token);
-    if (deg !== null) results.push(deg);
+    const result = parseSingleTokenDetailed(token);
+    if (result !== null) results.push(result);
   }
   return results;
+}
+
+/** Parse a direction tag into all resolved bearings (handles semicolons and commas). */
+export function parseDirections(value) {
+  return parseDirectionsDetailed(value).map((result) => result.direction);
 }
 
 /** Parse a direction tag into a single bearing (first resolved value). Backward-compatible. */
@@ -253,8 +267,8 @@ export function addElementsToFeatures(elements, featureMap) {
     if (lat === undefined || lon === undefined) continue;
 
     const directionTag = tags['direction'] || tags['camera:direction'];
-    const directions = parseDirections(directionTag);
-    const direction = directions.length > 0 ? directions[0] : null;
+    const directionDetails = parseDirectionsDetailed(directionTag);
+    const [firstRetainedDirection] = directionDetails;
     // directionCardinal stores the original cardinal string when the (first) token is a 16-point compass point
     const firstToken = directionTag?.split(/[;,]/)[0]?.trim();
     const isCardinal = firstToken ? firstToken.toUpperCase() in CARDINALS : false;
@@ -268,8 +282,18 @@ export function addElementsToFeatures(elements, featureMap) {
     if (tags['brand'] || tags['manufacturer']) {
       properties.brand = tags['brand'] || tags['manufacturer'];
     }
-    if (direction !== null) properties.direction = direction;
-    if (directions.length > 1) properties.directions = directions;
+    if (firstRetainedDirection) {
+      properties.direction = firstRetainedDirection.direction;
+    }
+    if (directionDetails.length > 1) {
+      properties.directions = directionDetails.map(({ direction }) => direction);
+      if (directionDetails.some(({ span }) => span !== undefined)) {
+        properties.directionSpans = directionDetails.map(({ span }) => span ?? null);
+      }
+    }
+    if (firstRetainedDirection?.span !== undefined) {
+      properties.directionSpan = firstRetainedDirection.span;
+    }
     if (isCardinal) properties.directionCardinal = firstToken;
     if (tags['surveillance:zone']) properties.surveillanceZone = tags['surveillance:zone'];
     if (tags['camera:mount']) properties.mountType = tags['camera:mount'];
