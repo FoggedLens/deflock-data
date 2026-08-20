@@ -330,6 +330,25 @@ describe('transformOverpassToGeoJSON', () => {
     assert.equal(fc.features[1].properties.directions, undefined);
   });
 
+  it('does not invent span metadata for plural non-range directions', () => {
+    const fc = transformOverpassToGeoJSON({
+      version: 0.6,
+      generator: 'Overpass API',
+      elements: [
+        {
+          type: 'node', id: 1, lat: 38.0, lon: -77.0,
+          tags: { 'man_made': 'surveillance', 'surveillance:type': 'ALPR', 'direction': '90;270' },
+        },
+      ],
+    });
+
+    const properties = fc.features[0].properties;
+    assert.equal(properties.direction, 90);
+    assert.deepEqual(properties.directions, [90, 270]);
+    assert.equal(properties.directionSpan, undefined);
+    assert.equal(properties.directionSpans, undefined);
+  });
+
   it('handles range notation in transform', () => {
     const fc = transformOverpassToGeoJSON({
       version: 0.6,
@@ -342,6 +361,119 @@ describe('transformOverpassToGeoJSON', () => {
       ],
     });
     assert.ok(Math.abs(fc.features[0].properties.direction - 0.5) < 0.1);
+  });
+
+  it('preserves an explicit direction range width in GeoJSON', () => {
+    const fc = transformOverpassToGeoJSON({
+      version: 0.6,
+      generator: 'Overpass API',
+      elements: [
+        {
+          type: 'node', id: 1, lat: 38.0, lon: -77.0,
+          tags: { 'man_made': 'surveillance', 'surveillance:type': 'ALPR', 'direction': '239-284' },
+        },
+      ],
+    });
+
+    assert.equal(fc.features[0].properties.direction, 261.5);
+    assert.equal(fc.features[0].properties.directionSpan, 45);
+  });
+
+  it('publishes midpoint and span at direction range boundaries', () => {
+    const cases = [
+      { range: '57-117', direction: 87, span: 60 },
+      { range: '338-23', direction: 0.5, span: 45 },
+      { range: '90-90', direction: 90, span: 0 },
+      { range: '0-360', direction: 180, span: 360 },
+    ];
+
+    for (const { range, direction, span } of cases) {
+      const fc = transformOverpassToGeoJSON({
+        version: 0.6,
+        generator: 'Overpass API',
+        elements: [
+          {
+            type: 'node', id: 1, lat: 38.0, lon: -77.0,
+            tags: { 'man_made': 'surveillance', 'surveillance:type': 'ALPR', direction: range },
+          },
+        ],
+      });
+
+      const properties = fc.features[0].properties;
+      assert.equal(properties.direction, direction, `${range} midpoint`);
+      assert.equal(properties.directionSpan, span, `${range} span`);
+    }
+  });
+
+  it('publishes aligned spans for plural direction tokens', () => {
+    const fc = transformOverpassToGeoJSON({
+      version: 0.6,
+      generator: 'Overpass API',
+      elements: [
+        {
+          type: 'node', id: 1, lat: 38.0, lon: -77.0,
+          tags: { 'man_made': 'surveillance', 'surveillance:type': 'ALPR', 'direction': '90;250-260;N' },
+        },
+      ],
+    });
+
+    const properties = fc.features[0].properties;
+    assert.equal(properties.direction, 90);
+    assert.deepEqual(properties.directions, [90, 255, 0]);
+    assert.equal(properties.directionSpan, undefined);
+    assert.deepEqual(properties.directionSpans, [null, 10, null]);
+  });
+
+  it('uses the first retained token range width for singular metadata', () => {
+    const fc = transformOverpassToGeoJSON({
+      version: 0.6,
+      generator: 'Overpass API',
+      elements: [
+        {
+          type: 'node', id: 1, lat: 38.0, lon: -77.0,
+          tags: { 'man_made': 'surveillance', 'surveillance:type': 'ALPR', 'direction': 'bad;250-260;N' },
+        },
+      ],
+    });
+
+    const properties = fc.features[0].properties;
+    assert.equal(properties.direction, 255);
+    assert.deepEqual(properties.directions, [255, 0]);
+    assert.deepEqual(properties.directionSpans, [10, null]);
+    assert.equal(properties.directionSpan, 10);
+  });
+
+  it('atomically rejects non-finite numeric direction tokens', () => {
+    const cases = ['1e309;250-260', '0-1e309;250-260', '-1e308-1e308;250-260'];
+    const observed = cases.map((direction) => {
+      const fc = transformOverpassToGeoJSON({
+        version: 0.6,
+        generator: 'Overpass API',
+        elements: [
+          {
+            type: 'node', id: 1, lat: 38.0, lon: -77.0,
+            tags: { 'man_made': 'surveillance', 'surveillance:type': 'ALPR', direction },
+          },
+        ],
+      });
+
+      const properties = fc.features[0].properties;
+      return {
+        direction,
+        midpoint: properties.direction,
+        span: properties.directionSpan,
+        directions: properties.directions,
+        directionSpans: properties.directionSpans,
+      };
+    });
+
+    assert.deepEqual(observed, cases.map((direction) => ({
+      direction,
+      midpoint: 255,
+      span: 10,
+      directions: undefined,
+      directionSpans: undefined,
+    })));
   });
 
   it('sets directionCardinal from first token of multi-value cardinal tag', () => {

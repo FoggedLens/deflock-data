@@ -43,8 +43,8 @@ COUNTRIES=(us ca)
 
 # Bump BUILD_CONFIG whenever tippecanoe flags, upload destinations, or the set
 # of emitted artifacts change so the skip check doesn't short-circuit a rebuild
-# with unchanged source data. (v8 adds the per-country positions index.)
-BUILD_CONFIG="v8-positions-index"
+# with unchanged source data. (v9 adds explicit camera direction spans.)
+BUILD_CONFIG="v9-direction-spans"
 
 # Floors mirror data/cameras/fetch.mjs; sizes protect prod from truncated
 # uploads. CA archive is small (~1K cameras), hence the much lower floor.
